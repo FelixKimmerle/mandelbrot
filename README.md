@@ -63,15 +63,15 @@ gpu_app [gridW [gridH]] [options]
 Examples:
 
 ```bash
-./build/gpu_app 64                       # coarse 64×64 grid (low-res mode)
+./build/release/gpu_app 64                       # coarse 64×64 grid (low-res mode)
 # the isoline image above: 14 px cells in the elephant valley
-./build/gpu_app --cell 14 --contours --center 0.2925 0.0145 --scale 0.03 --iter 400 --iso 35
-./build/gpu_app --debug                  # see symmetry + border tracing at work
+./build/release/gpu_app --cell 14 --contours --center 0.2925 0.0145 --scale 0.03 --iter 400 --iso 35
+./build/release/gpu_app --debug                  # see symmetry + border tracing at work
 # deep zoom (2.6e28×) in the seahorse valley
-./build/gpu_app --iter 50000 --scale 1e-28 \
+./build/release/gpu_app --iter 50000 --scale 1e-28 \
     --center -0.743643887037158704752191506114774 0.131825904205311970493132056385139
 # zoom animation from the full view to 1e-30
-./build/gpu_app --iter 3000 --zoom 0.95 \
+./build/release/gpu_app --iter 3000 --zoom 0.95 \
     --center -0.743643887037158704752191506114774 0.131825904205311970493132056385139
 ```
 
@@ -79,48 +79,47 @@ Examples:
 
 ### Requirements
 
-- CMake ≥ 3.24 and Ninja (or another generator)
-- A C++20 compiler
+- A C++20 compiler. The build system is [nobcpp](https://github.com/FelixKimmerle/nobcpp), a single header in this repository.
+- git and CMake, which nobcpp uses to download and build SDL3
 - Vulkan SDK / headers + loader, and `glslc` (shaderc) for the shaders
 - A GPU with a Vulkan 1.3 driver plus **one** of:
   - **AMD:** ROCm / HIP SDK (tested with ROCm 7.2.4 on an RX 9070 XT, `gfx1201`)
   - **NVIDIA:** CUDA toolkit. The GTX 1080 Ti (Pascal, `sm_61`) needs **CUDA 12.x**, because CUDA 13 dropped Pascal.
-- SDL3 is **downloaded automatically** with CMake `FetchContent` (`release-3.4.18`, linked statically), so it doesn't need to be installed. The first configure needs internet access.
+- SDL3 is **downloaded automatically** (`release-3.4.18`, linked statically), so it doesn't need to be installed. The first build needs internet access.
 
 On Arch / EndeavourOS:
 
 ```bash
-sudo pacman -S cmake ninja vulkan-headers vulkan-icd-loader shaderc
+sudo pacman -S cmake git vulkan-headers vulkan-icd-loader shaderc
 sudo pacman -S rocm-hip-sdk            # AMD
 # NVIDIA: CUDA 12.x, e.g. from the AUR or a Distrobox container
 ```
 
-Optional, for Debug builds: `vulkan-validation-layers`.
+Optional, for debug builds: `vulkan-validation-layers`.
 
 ### Build and run
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-./build/gpu_app
+c++ -std=c++20 -o nobcpp nobcpp.cpp   # once, it rebuilds itself afterwards
+./nobcpp release                      # builds build/release/gpu_app
+./nobcpp release run                  # builds and starts it, arguments go after --
 ```
 
-A Debug build (`-DCMAKE_BUILD_TYPE=Debug`) turns on the Khronos validation layer automatically when it is installed.
+A debug build (`./nobcpp`, without `release`) turns on the Khronos validation layer automatically when it is installed. The GPU kernels are always optimized.
 
-### CMake options
+### Build options
 
 | Option | Default | Description |
 |---|---|---|
-| `GPU_BACKEND` | `AUTO` | `HIP`, `CUDA`, or `AUTO`. `AUTO` picks HIP if ROCm is found (`$ROCM_PATH`, `$HIP_PATH` or `/opt/rocm`), otherwise CUDA. |
-| `GPU_ARCH` | `gfx1201` (HIP) / `61` (CUDA) | Target GPU architecture(s), e.g. `gfx1100`, `86`, `"61;86"` |
-| `GPU_EXTERNAL_SEMAPHORES` | `OFF` for HIP on Linux, `ON` otherwise | Sync GPU compute and Vulkan through shared semaphores (see [Synchronization](#synchronization)) |
+| `--gpu=` | `auto` | `hip`, `cuda`, or `auto`. `auto` picks HIP if ROCm is found (`$ROCM_PATH`, `$HIP_PATH` or `/opt/rocm`), otherwise CUDA (`$CUDA_PATH`, `$CUDA_HOME`, `/usr/local/cuda` or `/opt/cuda`). |
+| `--gpu-arch=` | `gfx1201` (HIP) / `sm_61` (CUDA) | Target GPU architecture(s), e.g. `gfx1100`, `sm_86`, `sm_61,sm_86` |
+| `--external-semaphores`, `--no-external-semaphores` | off for HIP on Linux, on otherwise | Sync GPU compute and Vulkan through shared semaphores (see [Synchronization](#synchronization)) |
 
-Example: `cmake -B build -G Ninja -DGPU_BACKEND=CUDA -DGPU_ARCH=86`
+Example: `./nobcpp release --gpu=cuda --gpu-arch=sm_86`
 
 ### Notes per platform
 
-- **Arch + ROCm:** Arch puts ROCm's clang under `/opt/rocm/lib/llvm`. From there clang guesses the ROCm root wrong, so the build passes `--rocm-path` explicitly. No action is needed.
-- **CUDA 12 + a new GCC:** CUDA 12.x may reject Arch's current GCC as host compiler. Point it to an older one, e.g. `-DCMAKE_CUDA_HOST_COMPILER=g++-14`.
+- **CUDA 12 + a new GCC:** CUDA 12.x may reject Arch's current GCC as host compiler. Point it to an older one, e.g. `CUDAHOSTCXX=g++-14 ./nobcpp release`.
 - **Windows (not tested yet):** the code has Win32 paths for everything that depends on the OS: `OPAQUE_WIN32` memory and semaphore handles, the `VK_KHR_external_*_win32` extensions, `SDL_main`, and `%HIP_PATH%` detection. Build from a Visual Studio developer prompt with the Vulkan SDK and either the CUDA toolkit or the AMD HIP SDK installed.
 
 ## How it works
@@ -203,7 +202,7 @@ Toggling an optimization with `1`–`4` drops the cache, so its effect shows up 
 ## Synchronization
 
 - **External semaphores (CUDA, HIP on Windows):** Vulkan exports two binary semaphores. CUDA/HIP waits on `vulkanDone` before it overwrites the buffers, and signals `computeDone` when it has finished. The Vulkan submit waits on `computeDone`. Everything is ordered on the GPU and the CPU never blocks on the compute work.
-- **CPU fallback (HIP on Linux):** ROCm ≤ 7.2 doesn't implement `hipImportExternalSemaphore` on Linux (the call hits an internal assertion; support exists only on ROCm's development branch so far). The app then waits on the frame fence before starting the kernels, and on the HIP stream before submitting to Vulkan. That's correct, but each frame is serialized. When a ROCm release adds the feature, configure with `-DGPU_EXTERNAL_SEMAPHORES=ON`.
+- **CPU fallback (HIP on Linux):** ROCm ≤ 7.2 doesn't implement `hipImportExternalSemaphore` on Linux (the call hits an internal assertion; support exists only on ROCm's development branch so far). The app then waits on the frame fence before starting the kernels, and on the HIP stream before submitting to Vulkan. That's correct, but each frame is serialized. When a ROCm release adds the feature, build with `--external-semaphores`.
 
 The interop buffers are formally handed between Vulkan and the external "queue family" (`VK_QUEUE_FAMILY_EXTERNAL`) every frame.
 
@@ -222,12 +221,13 @@ Vulkan and CUDA/HIP have to use the same physical GPU. Devices are matched by UU
 ## Project layout
 
 ```
-CMakeLists.txt        backend detection, SDL3 FetchContent, shader compilation
+nobcpp.cpp            build script: backend detection, SDL3 download, shader compilation
+nobcpp.hpp            the build system (https://github.com/FelixKimmerle/nobcpp)
 shaders/line.vert     segment → screen-space quad expansion
 shaders/line.frag     flat contour colour
 src/main.cpp          SDL3 window, Vulkan setup, interop export, frame planning, input, CLI
 src/gpu_compute.hpp   plain C++ interface to the compute side (no CUDA/HIP headers)
-src/gpu_compute.cpp   kernels (iteration, border tracing, mirror, colour, marching squares),
+src/gpu_compute.cu    kernels (iteration, border tracing, mirror, colour, marching squares),
                       external memory/semaphore import (built as CUDA or HIP)
 src/perturbation.*    reference orbit + series approximation (host)
 src/bigfixed.hpp      arbitrary-precision fixed-point numbers for the view center / reference
@@ -235,4 +235,4 @@ src/gpu_compat.hpp    gpu* → cuda* / hip* API mapping
 src/shared_types.hpp  LineVertex, DrawIndirectCmd, packRGBA (shared host/device)
 ```
 
-Only `gpu_compute.cpp` goes through nvcc or hip-clang. SDL, Vulkan and `windows.h` are compiled by the normal host compiler, which keeps the build simple on Windows with MSVC.
+Only `gpu_compute.cu` goes through nvcc or hipcc. SDL, Vulkan and `windows.h` are compiled by the normal host compiler, which keeps the build simple on Windows with MSVC.

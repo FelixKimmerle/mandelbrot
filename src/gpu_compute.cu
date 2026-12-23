@@ -1,4 +1,4 @@
-// Compiled as CUDA or HIP (see CMakeLists.txt).
+// Compiled as CUDA or HIP (see nobcpp.cpp).
 #include "gpu_compute.hpp"
 
 #include <algorithm>
